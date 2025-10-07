@@ -1,6 +1,8 @@
 import Joi from "joi";
-import pool from "../config/mysql.js";
 import { nanoid } from "nanoid";
+import { books } from "../config/book-data.js";
+
+const now = () => new Date().toISOString();
 
 export const getAllBooks = {
   validate: {
@@ -16,46 +18,38 @@ export const getAllBooks = {
   },
   handler: async (req, h) => {
     const { name, reading, finished } = req.query;
-
-    let sql = "SELECT id, name, publisher FROM books";
-    const params = [];
-    const conditions = [];
-
-    if (name) {
-      conditions.push("LOWER(name) LIKE LOWER(?)");
-      params.push(`%${name}%`);
-    }
-
-    if (reading !== undefined) {
-      const readingValue = reading === "1" || reading === 1 ? 1 : 0;
-      conditions.push("reading = ?");
-      params.push(readingValue);
-    }
-
-    if (finished !== undefined) {
-      const finishedValue = finished === "1" || finished === 1 ? 1 : 0;
-      if (finishedValue === 1) {
-        conditions.push("readPage = pageCount AND readPage > 0");
-      } else {
-        conditions.push("(readPage < pageCount OR readPage = 0)");
-      }
-    }
-
-    if (conditions.length > 0) {
-      sql += " WHERE " + conditions.join(" AND ");
-    }
-
     try {
-      const [rows] = await pool.query(sql, params);
+      let filtered = [...books];
+
+      if (name) {
+        const searchTerm = name.toLowerCase();
+        filtered = filtered.filter(book => book.name.toLowerCase().includes(searchTerm));
+      }
+
+      if (reading !== undefined) {
+        const readingValue = reading === "1" || reading === 1 ? 1 : 0;
+        filtered = filtered.filter(book => book.reading === readingValue);
+      }
+
+      if (finished !== undefined) {
+        const finishedValue = finished === "1" || finished === 1 ? 1 : 0;
+        if (finishedValue === 1) {
+          filtered = filtered.filter(book => book.readPage === book.pageCount && book.readPage > 0);
+        } else {
+          filtered = filtered.filter(book => book.readPage < book.pageCount || book.readPage === 0);
+        }
+      }
+
+
+      const result = filtered.map(({ id, name, publisher }) => ({ id, name, publisher }));
 
       return h.response({
         status: "success",
         data: {
-          books: rows
+          books: result
         }
       }).code(200);
     } catch (error) {
-      console.error("DB Error:", error);
       return h.response({
         status: "fail",
         message: "Internal Server Error"
@@ -74,31 +68,31 @@ export const getBookByID = {
   handler: async (req, h) => {
     const { id } = req.params;
     try {
-      const [rows] = await pool.query("SELECT * FROM books WHERE id = ?", [id]);
-      if (rows.length === 0) {
-        return h
-          .response({
-            status: "fail",
-            message: "Buku tidak ditemukan"
-          })
-          .code(404);
+
+      const book = books.find(b => b.id === id);
+
+      if (!book) {
+        return h.response({
+          status: "fail",
+          message: "Buku tidak ditemukan"
+        }).code(404);
       }
       return h.response({
         status: "success",
         data: {
           book: {
-            id: rows[0].id,
-            name: rows[0].name,
-            author: rows[0].author,
-            summary: rows[0].summary,
-            publisher: rows[0].publisher,
-            year: rows[0].year,
-            pageCount: rows[0].pageCount,
-            readPage: rows[0].readPage,
-            reading: Boolean(rows[0].reading),
-            finished: Boolean(rows[0].finished),
-            insertedAt: rows[0].insertedAt,
-            updatedAt: rows[0].updatedAt,
+            id: book.id,
+            name: book.name,
+            author: book.author,
+            summary: book.summary,
+            publisher: book.publisher,
+            year: book.year,
+            pageCount: book.pageCount,
+            readPage: book.readPage,
+            reading: Boolean(book.reading),
+            finished: Boolean(book.finished),
+            insertedAt: book.insertedAt,
+            updatedAt: book.updatedAt,
           }
         }
       })
@@ -160,14 +154,27 @@ export const createBook = {
   handler: async (req, h) => {
     const { name, year, author, summary, publisher, pageCount, readPage, reading } = req.payload;
 
-    const finished = readPage === pageCount;
+    const finished = readPage === pageCount ? 1 : 0;
+    const id = nanoid();
+    const nowStr = now();
 
     try {
-      const id = nanoid();
-      const [result] = await pool.query(
-        "INSERT INTO books (id, name, year, author, summary, publisher, pageCount, readPage, reading, finished) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [id, name, year, author, summary, publisher, pageCount, readPage, reading, finished]
-      );
+      const newBook = {
+        id,
+        name,
+        year,
+        author,
+        summary,
+        publisher,
+        pageCount,
+        readPage,
+        reading: reading ? 1 : 0,
+        finished,
+        insertedAt: nowStr,
+        updatedAt: nowStr,
+      };
+
+      books.push(newBook);
 
       return h.response({
         status: "success",
@@ -177,7 +184,6 @@ export const createBook = {
         }
       }).code(201);
     } catch (error) {
-      console.error("Create book error:", error);
       return h.response({
         status: "fail",
         message: "Internal Server Error"
@@ -240,36 +246,33 @@ export const updateBook = {
     } = req.payload;
 
     try {
-      const [check] = await pool.query("SELECT * FROM books WHERE id = ?", [id]);
-      if (check.length === 0) {
-        return h
-          .response({
-            status: "fail",
-            message: "Gagal memperbarui buku. Id tidak ditemukan",
-          })
-          .code(404);
+      const bookIndex = books.findIndex(b => b.id === id);
+
+      if (bookIndex === -1) {
+        return h.response({
+          status: "fail",
+          message: "Gagal memperbarui buku. Id tidak ditemukan"
+        }).code(404);
       }
 
+      const oldBook = books[bookIndex];
       const finished = readPage === pageCount ? 1 : 0;
-      // const updatedAt = new Date().toISOString();
 
-      await pool.query(
-        `UPDATE books SET name=?, year=?, author=?, summary=?, publisher=?, 
-         pageCount=?, readPage=?, reading=?, finished=? WHERE id=?`,
-        [
-          name,
-          year,
-          author,
-          summary,
-          publisher,
-          pageCount,
-          readPage,
-          reading,
-          finished,
-          // updatedAt,
-          id,
-        ]
-      );
+      const updatedBook = {
+        ...oldBook,
+        name,
+        year: year ?? oldBook.year,
+        author: author ?? oldBook.author,
+        summary: summary ?? oldBook.summary,
+        publisher: publisher ?? oldBook.publisher,
+        pageCount: pageCount ?? oldBook.pageCount,
+        readPage: readPage ?? oldBook.readPage,
+        reading: reading !== undefined ? (reading ? 1 : 0) : oldBook.reading,
+        finished,
+        updatedAt: now(),
+      };
+
+      books[bookIndex] = updatedBook;
 
       return h
         .response({
@@ -300,15 +303,16 @@ export const deleteBook = {
     const { id } = req.params;
 
     try {
-      const [rows] = await pool.query("SELECT * FROM books WHERE id = ?", [id]);
-      if (rows.length === 0) {
+      const bookIndex = books.findIndex(b => b.id === id);
+
+      if (bookIndex === -1) {
         return h.response({
           status: "fail",
           message: "Buku gagal dihapus. Id tidak ditemukan"
         }).code(404);
       }
 
-      await pool.query("DELETE FROM books WHERE id = ?", [id]);
+      books.splice(bookIndex, 1);
 
       return h.response({
         status: "success",
